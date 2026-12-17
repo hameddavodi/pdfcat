@@ -1,0 +1,12 @@
+[package]
+name = "pdfcat"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSGeometry", "NSNotification", "NSObject", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSSecureTextField", "NSStackView", "NSTextField", "NSView", "NSWindow"] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-graphics", "objc2-core-foundation", "PDFAnnotation", "PDFAnnotationUtilities", "PDFDocument", "PDFPage", "PDFSelection", "PDFView"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGContext", "CGDataConsumer", "CGImage", "CGPDFContext"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFData"] }
