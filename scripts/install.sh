@@ -7,7 +7,8 @@ cargo build --release
 
 APP=target/PDFCat.app
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp target/release/pdfcat "$APP/Contents/MacOS/pdfcat"
 cp Info.plist "$APP/Contents/Info.plist"
 # Ad-hoc signature: Apple Silicon Macs want every app signed.

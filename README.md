@@ -22,4 +22,5 @@ macOS shows a dialog to confirm the new default app: click "Use PDFCat".
 
 - Cmd+O: open a PDF
 - Cmd+S: save
+- Cmd+Shift+S: save as a new file
 - Cmd+C: copy the selected text

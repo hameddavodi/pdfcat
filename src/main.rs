@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
 use objc2_app_kit::*;
 use objc2_core_foundation::{CFMutableData, CGPoint, CGRect, CGSize};
@@ -32,6 +32,8 @@ define_class!(
 struct Ivars {
     window: Retained<NSWindow>,
     view: Retained<SigView>,
+    // The file that Save writes to.
+    url: RefCell<Option<Retained<NSURL>>>,
 }
 
 define_class!(
@@ -164,10 +166,23 @@ define_class!(
 
         #[unsafe(method(save:))]
         fn save(&self, _sender: Option<&AnyObject>) {
-            let Some(doc) = (unsafe { self.ivars().view.document() }) else { return };
-            let Some(url) = (unsafe { doc.documentURL() }) else { return };
-            if !unsafe { doc.writeToURL(&url) } {
-                NSBeep();
+            let url = self.ivars().url.borrow().clone();
+            if let Some(url) = url {
+                self.write_to(&url);
+            }
+        }
+
+        #[unsafe(method(saveAs:))]
+        fn save_as(&self, _sender: Option<&AnyObject>) {
+            let Some(old) = self.ivars().url.borrow().clone() else { return };
+            let panel = NSSavePanel::savePanel(self.mtm());
+            panel.setDirectoryURL(old.URLByDeletingLastPathComponent().as_deref());
+            panel.setNameFieldStringValue(&old.lastPathComponent().unwrap());
+            if panel.runModal() == NSModalResponseOK
+                && let Some(url) = panel.URL()
+                && self.write_to(&url)
+            {
+                self.set_url(&url);
             }
         }
     }
@@ -181,7 +196,7 @@ impl Delegate {
         if unsafe { doc.isLocked() } && !ask_password(&doc, self.mtm()) {
             return;
         }
-        let Ivars { window, view } = self.ivars();
+        let view = &self.ivars().view;
         unsafe { view.setDocument(Some(&doc)) };
         // Auto-scale zooms around the middle of the view, which hides the top
         // of page 1. Lay out now, then go back to the top (just below the toolbar).
@@ -191,9 +206,32 @@ impl Delegate {
             let top = pages.enclosingScrollView().unwrap().contentInsets().top;
             pages.scrollPoint(NSPoint::new(0.0, -top / view.scaleFactor()));
         }
-        if let Some(path) = url.path() {
-            window.setTitleWithRepresentedFilename(&path);
+        self.set_url(url);
+    }
+
+    // Remember the file, show its name, and clear the "unsaved changes" dot.
+    fn set_url(&self, url: &NSURL) {
+        let window = &self.ivars().window;
+        window.setTitleWithRepresentedFilename(&url.path().unwrap());
+        window.setDocumentEdited(false);
+        *self.ivars().url.borrow_mut() = Some(url.retain());
+    }
+
+    // Build the whole PDF in memory first, then swap the file in one step,
+    // so a failed save never leaves a half-written file.
+    fn write_to(&self, url: &NSURL) -> bool {
+        let doc = unsafe { self.ivars().view.document() }.unwrap();
+        let ok = unsafe { doc.dataRepresentation() }
+            .is_some_and(|data| data.writeToURL_atomically(url, true));
+        if ok {
+            self.ivars().window.setDocumentEdited(false);
+        } else {
+            let alert = NSAlert::new(self.mtm());
+            alert.setMessageText(ns_string!("The PDF could not be saved."));
+            alert.setInformativeText(&url.path().unwrap());
+            alert.runModal();
         }
+        ok
     }
 
     // One highlight annotation per selected line, on that line's page.
@@ -219,6 +257,7 @@ impl Delegate {
             }
         }
         unsafe { view.clearSelection() };
+        self.ivars().window.setDocumentEdited(true);
     }
 }
 
@@ -299,6 +338,7 @@ fn place_signature(view: &SigView, event: &NSEvent, img: &CGImage) {
         doc.insertPage_atIndex(&new_page, index);
         doc.removePageAtIndex(index + 1);
     }
+    view.window().unwrap().setDocumentEdited(true);
 }
 
 // Open | the three highlighters | signature ... save at the right end.
@@ -361,6 +401,7 @@ fn main() {
     let delegate = Delegate::alloc(mtm).set_ivars(Ivars {
         window: window.clone(),
         view: view.clone(),
+        url: RefCell::new(None),
     });
     let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
 
@@ -378,6 +419,7 @@ fn main() {
             vec![
                 ("Open…", sel!(open:), "o", Some(&*delegate)),
                 ("Save", sel!(save:), "s", Some(&*delegate)),
+                ("Save As…", sel!(saveAs:), "S", Some(&*delegate)),
             ],
         ),
         ("Edit", vec![("Copy", sel!(copy:), "c", None)]),
