@@ -62,6 +62,57 @@ define_class!(
         }
     }
 
+    // A standard NSToolbar: macOS draws it with Liquid Glass by itself.
+    unsafe impl NSToolbarDelegate for Delegate {
+        #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
+        fn toolbar_item(
+            &self,
+            _toolbar: &NSToolbar,
+            id: &NSToolbarItemIdentifier,
+            _inserted: bool,
+        ) -> Option<Retained<NSToolbarItem>> {
+            let (label, symbol, action, color) = match id.to_string().as_str() {
+                "open" => ("Open", "folder", sel!(open:), None),
+                "yellow" => ("Highlight Yellow", "highlighter", sel!(yellow:), Some(NSColor::systemYellowColor())),
+                "green" => ("Highlight Green", "highlighter", sel!(green:), Some(NSColor::systemGreenColor())),
+                "pink" => ("Highlight Pink", "highlighter", sel!(pink:), Some(NSColor::systemPinkColor())),
+                "signature" => ("Add Signature", "signature", sel!(signature:), None),
+                _ => ("Save", "square.and.arrow.down", sel!(save:), None),
+            };
+            let label = NSString::from_str(label);
+            let mut image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(symbol),
+                Some(&label),
+            )
+            .unwrap();
+            if let Some(color) = color {
+                let tint = NSImageSymbolConfiguration::configurationWithPaletteColors(
+                    &NSArray::from_slice(&[&*color]),
+                );
+                image = image.imageWithSymbolConfiguration(&tint).unwrap();
+            }
+            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), id);
+            item.setLabel(&label);
+            item.setToolTip(Some(&label));
+            item.setImage(Some(&image));
+            unsafe {
+                item.setTarget(Some(self));
+                item.setAction(Some(action));
+            }
+            Some(item)
+        }
+
+        #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
+        fn toolbar_default(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+            toolbar_ids()
+        }
+
+        #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
+        fn toolbar_allowed(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+            toolbar_ids()
+        }
+    }
+
     impl Delegate {
         #[unsafe(method(open:))]
         fn open(&self, _sender: Option<&AnyObject>) {
@@ -133,12 +184,12 @@ impl Delegate {
         let Ivars { window, view } = self.ivars();
         unsafe { view.setDocument(Some(&doc)) };
         // Auto-scale zooms around the middle of the view, which hides the top
-        // of page 1. Lay out now, then go back to the top.
+        // of page 1. Lay out now, then go back to the top (just below the toolbar).
         unsafe {
             view.layoutDocumentView();
-            view.documentView()
-                .unwrap()
-                .scrollPoint(NSPoint::new(0.0, 0.0));
+            let pages = view.documentView().unwrap();
+            let top = pages.enclosingScrollView().unwrap().contentInsets().top;
+            pages.scrollPoint(NSPoint::new(0.0, -top / view.scaleFactor()));
         }
         if let Some(path) = url.path() {
             window.setTitleWithRepresentedFilename(&path);
@@ -250,19 +301,20 @@ fn place_signature(view: &SigView, event: &NSEvent, img: &CGImage) {
     }
 }
 
-fn button(
-    title: &str,
-    action: Sel,
-    target: &Delegate,
-    mtm: MainThreadMarker,
-) -> Retained<NSButton> {
+// Open | the three highlighters | signature ... save at the right end.
+fn toolbar_ids() -> Retained<NSArray<NSToolbarItemIdentifier>> {
     unsafe {
-        NSButton::buttonWithTitle_target_action(
-            &NSString::from_str(title),
-            Some(target),
-            Some(action),
-            mtm,
-        )
+        NSArray::from_slice(&[
+            ns_string!("open"),
+            NSToolbarSpaceItemIdentifier,
+            ns_string!("yellow"),
+            ns_string!("green"),
+            ns_string!("pink"),
+            NSToolbarSpaceItemIdentifier,
+            ns_string!("signature"),
+            NSToolbarFlexibleSpaceItemIdentifier,
+            ns_string!("save"),
+        ])
     }
 }
 
@@ -291,7 +343,9 @@ fn main() {
             NSWindowStyleMask::Titled
                 | NSWindowStyleMask::Closable
                 | NSWindowStyleMask::Miniaturizable
-                | NSWindowStyleMask::Resizable,
+                | NSWindowStyleMask::Resizable
+                // The page scrolls under the glass toolbar.
+                | NSWindowStyleMask::FullSizeContentView,
             NSBackingStoreType::Buffered,
             false,
         )
@@ -299,15 +353,10 @@ fn main() {
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(ns_string!("PDFCat"));
 
-    let bar_h = 40.0;
     let view = SigView::alloc(mtm).set_ivars(RefCell::new(None));
-    let view: Retained<SigView> = unsafe {
-        msg_send![super(view), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(900.0, 700.0 - bar_h))]
-    };
+    let view: Retained<SigView> = unsafe { msg_send![super(view), init] };
     unsafe { view.setAutoScales(true) };
-    view.setAutoresizingMask(
-        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-    );
+    window.setContentView(Some(&view));
 
     let delegate = Delegate::alloc(mtm).set_ivars(Ivars {
         window: window.clone(),
@@ -315,48 +364,10 @@ fn main() {
     });
     let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
 
-    let buttons = [
-        button("Open", sel!(open:), &delegate, mtm),
-        button("Yellow", sel!(yellow:), &delegate, mtm),
-        button("Green", sel!(green:), &delegate, mtm),
-        button("Pink", sel!(pink:), &delegate, mtm),
-        button("Signature", sel!(signature:), &delegate, mtm),
-        button("Save", sel!(save:), &delegate, mtm),
-    ];
-    // A color dot before the label. The label keeps the normal text color so
-    // it stays easy to read in light and dark mode.
-    let dot = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        ns_string!("circle.fill"),
-        None,
-    )
-    .unwrap();
-    for (b, color) in buttons[1..4].iter().zip([
-        NSColor::systemYellowColor(),
-        NSColor::systemGreenColor(),
-        NSColor::systemPinkColor(),
-    ]) {
-        let tint =
-            NSImageSymbolConfiguration::configurationWithPaletteColors(&NSArray::from_slice(&[
-                &*color,
-            ]));
-        b.setImage(dot.imageWithSymbolConfiguration(&tint).as_deref());
-        b.setImagePosition(NSCellImagePosition::ImageLeading);
-    }
-    let views: Vec<&NSView> = buttons.iter().map(|b| &****b).collect();
-    let bar = NSStackView::stackViewWithViews(&NSArray::from_slice(&views), mtm);
-    // The stack sizes itself (24 high). 8 above and below centers it in the bar.
-    bar.setFrameOrigin(NSPoint::new(0.0, 700.0 - bar_h + 8.0));
-    bar.setEdgeInsets(NSEdgeInsets {
-        top: 0.0,
-        left: 8.0,
-        bottom: 0.0,
-        right: 8.0,
-    });
-    bar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
-
-    let content = window.contentView().unwrap();
-    content.addSubview(&bar);
-    content.addSubview(&view);
+    let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), ns_string!("main"));
+    toolbar.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
+    window.setToolbar(Some(&toolbar));
 
     // Main menu: Cmd+C only works when an Edit > Copy item sends copy: to the first responder.
     let menubar = NSMenu::new(mtm);
